@@ -107,3 +107,58 @@ possible.
 [teklager.se - OpenWRT 4G WAN configuration](https://teklager.se/en/knowledge-base/openwrt-4g-wwan-configuration/)
 
 [radito.github.io - Mengaktifkan Modem LTE di Router Bolt BL-100 (OpenWRT)](https://radito.github.io/posts/b396a73c-54cd-4f96-80c0-429fe568a363/)
+
+### Update Jan. 1, 2026 - Fix 5 GHz calibration data
+
+For some reason, the BL100 in 5 GHz mode only show 3 dBm max transmit power which 
+is not usable at all. Then with the help of LLM I fix it in one afternoon instead 
+of a whole month if I fix it myself pretty convenient eh.
+
+First is to check if the calibration data is missing. I'm not sure what happened 
+to this router before I got it but for some reason the 5 GHz calibration data 
+is missing and the driver decide to limit the tx power. to check that, run
+```
+logread | grep -iE "mt76|eeprom|caldata|pci"
+```
+```
+[   40.534337] mt76x2e 0000:01:00.0: EEPROM data check failed: ffff
+[   41.253727] mt76x2e 0000:01:00.0: Invalid MAC address, using random address 42:ab:a1:43:ec:6c
+```
+
+as you can see EEPROM is missing the calibration data. Then I found the 
+[stock firmware dump](https://github.com/radito/fw-bl100-openwrt/blob/master/fw-dump-original-bl100.bin) 
+online and extract the calibration data. Or simply 
+[download](./posts/2025-06-21-bolt-dual-band-router-with-4g-failover/cal5g.bin) 
+the calibration data I made and move to the next step.
+```
+dd if=fw-dump-original-bl100.bin of=/tmp/stock_factory.bin bs=1 skip=262144 count=65536
+dd if=/tmp/stock_factory.bin of=cal5g.bin bs=1 skip=32768 count=32768
+```
+
+Next I back up the original partition then upload the calibration data to router
+```
+ssh root@<ROUTER_IP> 'cat /dev/mtd2' > ~/bl100_mtd2_backup.bin
+scp -O cal5g.bin root@<ROUTER_IP>:/tmp/cal5g.bin
+```
+
+Then ssh to the router, dump the live firmware and apply the patch
+```
+dd if=/dev/mtd2 of=/tmp/factory.bin bs=1 count=65536
+dd if=/tmp/factory.bin of=/tmp/factory_patched.bin bs=1 count=32768
+dd if=/tmp/cal5g.bin of=/tmp/factory_patched.bin bs=1 seek=32768 count=32768 conv=notrunc
+sha256sum /tmp/factory_patched.bin
+```
+
+After that, enable write access to the flash and write the firmware
+```
+apk add kmod-mtd-rw
+modprobe mtd-rw i_want_a_brick=1 2>/dev/null || insmod mtd-rw i_want_a_brick=1
+
+mtd -f write /tmp/factory_patched.bin factory
+mtd verify /tmp/factory_patched.bin factory
+```
+
+If nothing goes wrong, reboot and that's it.
+```
+reboot
+```
